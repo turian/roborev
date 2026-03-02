@@ -14,6 +14,7 @@ import (
 type PiAgent struct {
 	Command   string         // The pi command to run (default: "pi")
 	Model     string         // Model to use (provider/model format or just model)
+	Provider  string         // Explicit provider (optional)
 	Reasoning ReasoningLevel // Reasoning level
 	Agentic   bool           // Agentic mode
 }
@@ -35,6 +36,7 @@ func (a *PiAgent) WithReasoning(level ReasoningLevel) Agent {
 	return &PiAgent{
 		Command:   a.Command,
 		Model:     a.Model,
+		Provider:  a.Provider,
 		Reasoning: level,
 		Agentic:   a.Agentic,
 	}
@@ -45,6 +47,7 @@ func (a *PiAgent) WithAgentic(agentic bool) Agent {
 	return &PiAgent{
 		Command:   a.Command,
 		Model:     a.Model,
+		Provider:  a.Provider,
 		Reasoning: a.Reasoning,
 		Agentic:   agentic,
 	}
@@ -58,6 +61,21 @@ func (a *PiAgent) WithModel(model string) Agent {
 	return &PiAgent{
 		Command:   a.Command,
 		Model:     model,
+		Provider:  a.Provider,
+		Reasoning: a.Reasoning,
+		Agentic:   a.Agentic,
+	}
+}
+
+// WithProvider returns a copy of the agent configured to use the specified provider.
+func (a *PiAgent) WithProvider(provider string) Agent {
+	if provider == "" {
+		return a
+	}
+	return &PiAgent{
+		Command:   a.Command,
+		Model:     a.Model,
+		Provider:  provider,
 		Reasoning: a.Reasoning,
 		Agentic:   a.Agentic,
 	}
@@ -69,6 +87,9 @@ func (a *PiAgent) CommandName() string {
 
 func (a *PiAgent) CommandLine() string {
 	args := []string{"-p"}
+	if a.Provider != "" {
+		args = append(args, "--provider", a.Provider)
+	}
 	if a.Model != "" {
 		args = append(args, "--model", a.Model)
 	}
@@ -110,6 +131,9 @@ func (a *PiAgent) Review(
 	tmpFile.Close()
 
 	args := []string{"-p"} // Print response and exit
+	if a.Provider != "" {
+		args = append(args, "--provider", a.Provider)
+	}
 	if a.Model != "" {
 		args = append(args, "--model", a.Model)
 	}
