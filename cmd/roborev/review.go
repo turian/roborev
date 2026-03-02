@@ -261,6 +261,7 @@ Examples:
 				Branch:      branchName,
 				Agent:       agent,
 				Model:       model,
+				Provider:    provider,
 				Reasoning:   reasoning,
 				ReviewType:  reviewType,
 				DiffContent: diffContent,
