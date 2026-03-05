@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/roborev-dev/roborev/internal/agent"
+	"github.com/roborev-dev/roborev/internal/augment"
 	"github.com/roborev-dev/roborev/internal/config"
 	gitpkg "github.com/roborev-dev/roborev/internal/git"
 	"github.com/roborev-dev/roborev/internal/prompt"
@@ -24,6 +25,7 @@ type WorkerPool struct {
 	db            *storage.DB
 	cfgGetter     ConfigGetter
 	promptBuilder *prompt.Builder
+	augmentMCP    *augment.MCPContextEngine
 	broadcaster   Broadcaster
 	errorLog      *ErrorLog
 	activityLog   *ActivityLog
@@ -59,6 +61,7 @@ func NewWorkerPool(db *storage.DB, cfgGetter ConfigGetter, numWorkers int, broad
 		db:             db,
 		cfgGetter:      cfgGetter,
 		promptBuilder:  prompt.NewBuilder(db),
+		augmentMCP:     augment.NewMCPContextEngine(),
 		broadcaster:    broadcaster,
 		errorLog:       errorLog,
 		activityLog:    activityLog,
@@ -101,6 +104,10 @@ func (wp *WorkerPool) Stop() {
 		case <-wp.readyCh:
 			wp.wg.Wait()
 		default:
+		}
+
+		if wp.augmentMCP != nil {
+			_ = wp.augmentMCP.Close()
 		}
 		log.Println("Worker pool stopped")
 	})
@@ -379,6 +386,10 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		wp.failOrRetry(workerID, job, job.Agent, fmt.Sprintf("build prompt: %v", err))
 		return
 	}
+
+	// Optional: augment the prompt with context retrieved from an external
+	// context engine (Augment MCP). Failures are non-fatal.
+	reviewPrompt = wp.maybeAddAugmentContext(ctx, cfg, job, reviewPrompt)
 
 	// Save the prompt so it can be viewed while job is running
 	if err := wp.db.SaveJobPrompt(job.ID, reviewPrompt); err != nil {

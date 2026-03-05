@@ -2115,3 +2115,57 @@ gemini = ["default"]
 		)
 	}
 }
+
+func TestResolveAugmentMCP_GlobalEnable(t *testing.T) {
+	enabled := true
+	global := &Config{AugmentMCP: &AugmentMCPConfig{
+		Enabled:        &enabled,
+		Command:        "auggie",
+		Args:           []string{"--mcp", "--mcp-auto-workspace"},
+		TimeoutSeconds: 7,
+		MaxBytes:       1234,
+	}}
+
+	got := ResolveAugmentMCP(t.TempDir(), global)
+	if !got.Enabled {
+		t.Fatalf("Enabled=false, want true")
+	}
+	if got.Command != "auggie" {
+		t.Fatalf("Command=%q, want %q", got.Command, "auggie")
+	}
+	if got.Timeout != 7*time.Second {
+		t.Fatalf("Timeout=%v, want 7s", got.Timeout)
+	}
+	if got.MaxBytes != 1234 {
+		t.Fatalf("MaxBytes=%d, want 1234", got.MaxBytes)
+	}
+}
+
+func TestResolveAugmentMCP_RepoOverridesGlobal(t *testing.T) {
+	tmpDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tmpDir, ".roborev.toml"), []byte(`
+[augment_mcp]
+enabled = false
+command = "repo-auggie"
+timeout_seconds = 3
+max_bytes = 42
+`), 0644); err != nil {
+		t.Fatalf("write repo config: %v", err)
+	}
+
+	enabled := true
+	global := &Config{AugmentMCP: &AugmentMCPConfig{Enabled: &enabled, Command: "global-auggie"}}
+	got := ResolveAugmentMCP(tmpDir, global)
+	if got.Enabled {
+		t.Fatalf("Enabled=true, want false")
+	}
+	if got.Command != "repo-auggie" {
+		t.Fatalf("Command=%q, want %q", got.Command, "repo-auggie")
+	}
+	if got.Timeout != 3*time.Second {
+		t.Fatalf("Timeout=%v, want 3s", got.Timeout)
+	}
+	if got.MaxBytes != 42 {
+		t.Fatalf("MaxBytes=%d, want 42", got.MaxBytes)
+	}
+}
