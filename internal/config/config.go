@@ -136,6 +136,30 @@ type Config struct {
 
 	// ACP (Agent Client Protocol) configuration
 	ACP *ACPAgentConfig `toml:"acp"`
+
+	// Augment Context Engine MCP (optional). When enabled, roborev can query
+	// Augment's local MCP server for additional code context to include in
+	// review prompts.
+	AugmentMCP *AugmentMCPConfig `toml:"augment_mcp"`
+}
+
+// AugmentMCPConfig configures an optional Augment Context Engine MCP server.
+//
+// Typical usage is to run:
+//
+//	auggie --mcp --mcp-auto-workspace
+//
+// and then call the `codebase-retrieval` tool with:
+//
+//	{ information_request: "...", directory_path: "/path/to/repo" }
+//
+// See: https://docs.augmentcode.com/cli/reference
+type AugmentMCPConfig struct {
+	Enabled        *bool    `toml:"enabled"`
+	Command        string   `toml:"command"`         // Default: "auggie"
+	Args           []string `toml:"args"`            // Default: ["--mcp", "--mcp-auto-workspace"]
+	TimeoutSeconds int      `toml:"timeout_seconds"` // Default: 20
+	MaxBytes       int      `toml:"max_bytes"`       // Max bytes to insert into prompt. Default: 40KB
 }
 
 // ACPAgentConfig holds configuration for a single ACP agent
@@ -528,17 +552,19 @@ type RepoCIConfig struct {
 
 // RepoConfig holds per-repo overrides
 type RepoConfig struct {
-	Agent              string   `toml:"agent"`
-	Model              string   `toml:"model"` // Model for agents (format varies by agent)
-	BackupAgent        string   `toml:"backup_agent"`
-	ReviewContextCount int      `toml:"review_context_count"`
-	ReviewGuidelines   string   `toml:"review_guidelines"`
-	JobTimeoutMinutes  int      `toml:"job_timeout_minutes"`
-	ExcludedBranches   []string `toml:"excluded_branches"`
-	DisplayName        string   `toml:"display_name"`
-	ReviewReasoning    string   `toml:"review_reasoning"` // Reasoning level for reviews: thorough, standard, fast
-	RefineReasoning    string   `toml:"refine_reasoning"` // Reasoning level for refine: thorough, standard, fast
-	FixReasoning       string   `toml:"fix_reasoning"`    // Reasoning level for fix: thorough, standard, fast
+	Agent              string `toml:"agent"`
+	Model              string `toml:"model"` // Model for agents (format varies by agent)
+	BackupAgent        string `toml:"backup_agent"`
+	ReviewContextCount int    `toml:"review_context_count"`
+	ReviewGuidelines   string `toml:"review_guidelines"`
+	// Augment Context Engine MCP (optional per-repo override)
+	AugmentMCP        *AugmentMCPConfig `toml:"augment_mcp"`
+	JobTimeoutMinutes int               `toml:"job_timeout_minutes"`
+	ExcludedBranches  []string          `toml:"excluded_branches"`
+	DisplayName       string            `toml:"display_name"`
+	ReviewReasoning   string            `toml:"review_reasoning"` // Reasoning level for reviews: thorough, standard, fast
+	RefineReasoning   string            `toml:"refine_reasoning"` // Reasoning level for refine: thorough, standard, fast
+	FixReasoning      string            `toml:"fix_reasoning"`    // Reasoning level for fix: thorough, standard, fast
 
 	// CI-specific overrides (used by CI poller for this repo)
 	CI RepoCIConfig `toml:"ci"`
@@ -724,6 +750,18 @@ func LoadRepoConfigFromRef(repoPath, ref string) (*RepoConfig, error) {
 		return nil, &ConfigParseError{Ref: ref, Err: err}
 	}
 	return &cfg, nil
+}
+
+// loadTrustedRepoConfig loads the repo config from the default branch when
+// available (to avoid branch-specific config overrides), falling back to the
+// working tree config when the default branch config can't be loaded.
+func loadTrustedRepoConfig(repoPath string) (*RepoConfig, error) {
+	if defaultBranch, err := git.GetDefaultBranch(repoPath); err == nil && strings.TrimSpace(defaultBranch) != "" {
+		if cfg, err := LoadRepoConfigFromRef(repoPath, defaultBranch); err == nil && cfg != nil {
+			return cfg, nil
+		}
+	}
+	return LoadRepoConfig(repoPath)
 }
 
 // resolve returns the first non-zero value from the candidates, or defaultVal
@@ -945,6 +983,111 @@ func ResolveModel(explicit string, repoPath string, globalCfg *Config) string {
 
 // DefaultMaxPromptSize is the default maximum prompt size in bytes (200KB)
 const DefaultMaxPromptSize = 200 * 1024
+
+const (
+	// DefaultAugmentMCPTimeoutSeconds is the default timeout for the Augment MCP
+	// tool call.
+	DefaultAugmentMCPTimeoutSeconds = 20
+	// DefaultAugmentMCPMaxBytes is the default maximum number of bytes inserted
+	// into the review prompt from Augment retrieval.
+	DefaultAugmentMCPMaxBytes = 40 * 1024
+)
+
+// ResolvedAugmentMCPConfig is the effective Augment MCP configuration after
+// applying defaults and global/repo overrides.
+type ResolvedAugmentMCPConfig struct {
+	Enabled  bool
+	Command  string
+	Args     []string
+	Timeout  time.Duration
+	MaxBytes int
+}
+
+func getAugmentMCPEnabled(repoVal, globalVal *AugmentMCPConfig) bool {
+	if repoVal != nil && repoVal.Enabled != nil {
+		return *repoVal.Enabled
+	}
+	if globalVal != nil && globalVal.Enabled != nil {
+		return *globalVal.Enabled
+	}
+	return false
+}
+
+func getAugmentMCPArgs(repoVal, globalVal *AugmentMCPConfig) []string {
+	if repoVal != nil && len(repoVal.Args) > 0 {
+		return append([]string(nil), repoVal.Args...)
+	}
+	if globalVal != nil && len(globalVal.Args) > 0 {
+		return append([]string(nil), globalVal.Args...)
+	}
+	return []string{"--mcp", "--mcp-auto-workspace"}
+}
+
+func getAugmentMCPTimeoutSeconds(repoVal, globalVal *AugmentMCPConfig) int {
+	var repoInt, globalInt int
+	if repoVal != nil {
+		repoInt = clampPositive(repoVal.TimeoutSeconds)
+	}
+	if globalVal != nil {
+		globalInt = clampPositive(globalVal.TimeoutSeconds)
+	}
+	return resolve(DefaultAugmentMCPTimeoutSeconds, repoInt, globalInt)
+}
+
+func getAugmentMCPMaxBytes(repoVal, globalVal *AugmentMCPConfig) int {
+	var repoInt, globalInt int
+	if repoVal != nil {
+		repoInt = clampPositive(repoVal.MaxBytes)
+	}
+	if globalVal != nil {
+		globalInt = clampPositive(globalVal.MaxBytes)
+	}
+	return resolve(DefaultAugmentMCPMaxBytes, repoInt, globalInt)
+}
+
+// ResolveAugmentMCP determines the effective Augment MCP settings.
+//
+// Precedence:
+//   - Repo config (prefer default branch, fallback to working tree)
+//   - Global config
+//   - Defaults
+func ResolveAugmentMCP(repoPath string, globalCfg *Config) ResolvedAugmentMCPConfig {
+	// Defaults
+	out := ResolvedAugmentMCPConfig{
+		Enabled:  false,
+		Command:  "auggie",
+		Args:     []string{"--mcp", "--mcp-auto-workspace"},
+		Timeout:  time.Duration(DefaultAugmentMCPTimeoutSeconds) * time.Second,
+		MaxBytes: DefaultAugmentMCPMaxBytes,
+	}
+
+	var repoVal *AugmentMCPConfig
+	if repoCfg, err := loadTrustedRepoConfig(repoPath); err == nil && repoCfg != nil {
+		repoVal = repoCfg.AugmentMCP
+	}
+
+	var globalVal *AugmentMCPConfig
+	if globalCfg != nil {
+		globalVal = globalCfg.AugmentMCP
+	}
+
+	out.Enabled = getAugmentMCPEnabled(repoVal, globalVal)
+	var repoCmd string
+	if repoVal != nil {
+		repoCmd = strings.TrimSpace(repoVal.Command)
+	}
+	var globalCmd string
+	if globalVal != nil {
+		globalCmd = strings.TrimSpace(globalVal.Command)
+	}
+	out.Command = resolve(out.Command, repoCmd, globalCmd)
+
+	out.Args = getAugmentMCPArgs(repoVal, globalVal)
+	out.Timeout = time.Duration(getAugmentMCPTimeoutSeconds(repoVal, globalVal)) * time.Second
+	out.MaxBytes = getAugmentMCPMaxBytes(repoVal, globalVal)
+
+	return out
+}
 
 // ResolveMaxPromptSize determines the maximum prompt size based on config priority:
 // 1. Per-repo config (max_prompt_size in .roborev.toml)
